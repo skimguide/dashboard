@@ -431,7 +431,9 @@ function unitRents(p, idx){
   const rows = [...names].map(n => {
     const u = byUnit.get(n) || {u: n, start: null, changes: []};
     const changes = u.changes.filter(([d]) => d >= from && d <= to);
-    return {u, changes, start: unitRentAt(u, dayBefore(from)), end: unitRentAt(u, to), v: vac.get(n)};
+    const per = arr => arr ? sum(idx.map(i => arr[i] || 0)) : 0;
+    return {u, changes, start: unitRentAt(u, dayBefore(from)), end: unitRentAt(u, to), v: vac.get(n),
+            leads: per((p.unit_leads || {})[n]), shows: per((p.unit_shows || {})[n])};
   }).filter(x => x.v);   // only units vacant or on notice; occupied units are left out
   if (!rows.length) return `<div><h3>Advertised rent by unit</h3><p class="sub" style="font-size:14px">No units vacant or on notice.</p></div>`;
   const today = DATA.today;
@@ -445,7 +447,7 @@ function unitRents(p, idx){
     x.days = !v ? null : x.future ? null : (v.days != null ? v.days : v.out ? daysBetween(v.out, today) : null);
     x.dk = !v ? null : x.future ? -daysBetween(today, v.out) : (x.days ?? 0);
   });
-  const key = {unit: x => x.u.u, days: x => x.dk, movein: x => (x.v && x.v.in) || "9999", web: x => !x.v || x.v.web == null ? null : +x.v.web, net: x => !x.v || x.v.net == null ? null : +x.v.net, start: x => x.start ?? -1, end: x => x.end ?? -1}[uSort.k];
+  const key = {unit: x => x.u.u, days: x => x.dk, leads: x => x.leads, shows: x => x.shows, movein: x => (x.v && x.v.in) || "9999", web: x => !x.v || x.v.web == null ? null : +x.v.web, net: x => !x.v || x.v.net == null ? null : +x.v.net, start: x => x.start ?? -1, end: x => x.end ?? -1}[uSort.k];
   const dir = uSort.dir === "asc" ? 1 : -1;
   rows.sort((a, b) => {
     const A = key(a), B = key(b);
@@ -463,6 +465,9 @@ function unitRents(p, idx){
   const when = (d, future, past) => d ? `${d > today ? future : past} ${fmtDate(d)}` : "–";
   // Posted to the website / internet listings; "No" is worth a look on an unrented unit
   const posted = (v, k) => !v || v[k] == null ? "" : v[k] ? `<span class="yes">Yes</span>` : `<span class="no">No</span>`;
+  // Leads that didn't name a unit, so the unit counts can be read against the property's total
+  const totalLeads = sum(idx.map(i => p.leads[i] || 0)), noUnit = sum(idx.map(i => (p.no_unit || [])[i] || 0));
+  const unitNote = p.no_unit ? `<p class="sub" style="font-size:14px;margin-top:6px">${noUnit} of the property's ${totalLeads} leads didn't name a unit. A lead naming several units counts for each. Showings are completed showings.</p>` : "";
   const daysCell = x => !x.v ? "" : x.future ? `<span class="future" title="Moving out">${mdy(x.v.out)}</span>` : x.days != null ? `${x.days}` : "–";
   const unitLink = x => {
     const id = x.u.id || (x.v && x.v.id);
@@ -470,6 +475,7 @@ function unitRents(p, idx){
   };
   const body = rows.map(x => `<tr><td>${unitLink(x)}${tag(x.v)}</td>
       <td class="n">${daysCell(x)}</td>
+      <td class="n">${x.leads || `<span class="zero">0</span>`}</td><td class="n">${x.shows || `<span class="zero">0</span>`}</td>
       <td>${x.v ? (x.v.in ? when(x.v.in, "Moving in", "Moved in") : `<span class="zero">None yet</span>`) : ""}</td>
       <td>${posted(x.v, "web")}</td><td>${posted(x.v, "net")}</td>
       <td class="n">${money(x.start)}</td><td class="n">${money(x.end)}</td>
@@ -477,7 +483,7 @@ function unitRents(p, idx){
   const th = (k, label, n) => `<th class="${n ? "n" : ""}"><button class="usort" data-us="${k}" ${uSort.k === k ? `data-dir="${uSort.dir}"` : ""}>${label}</button></th>`;
   return `<div><h3>Advertised rent by unit</h3>
     <p class="sub" style="font-size:14px;margin-bottom:6px">Units vacant or on notice now, with rent changes between ${fmtDate(from)} and ${fmtDate(to)}. Units on notice show their move-out date in yellow. Website and Internet show whether the unit is posted to your website and to the listing sites. Click a heading to sort.</p>
-    <div class="tablewrap" style="border:0"><table class="utable"><thead><tr>${th("unit", "Unit")}${th("days", "Days vacant", 1)}${th("movein", "Next move-in")}${th("web", "Website")}${th("net", "Internet")}${th("start", "Rent at start", 1)}${th("end", "Rent at end", 1)}<th>Rent changes in range</th></tr></thead><tbody>${body}</tbody></table></div></div>`;
+    <div class="tablewrap" style="border:0"><table class="utable"><thead><tr>${th("unit", "Unit")}${th("days", "Days vacant", 1)}${th("leads", "Leads", 1)}${th("shows", "Showings", 1)}${th("movein", "Next move-in")}${th("web", "Website")}${th("net", "Internet")}${th("start", "Rent at start", 1)}${th("end", "Rent at end", 1)}<th>Rent changes in range</th></tr></thead><tbody>${body}</tbody></table></div>${unitNote}</div>`;
 }
 
 function renderRules(){

@@ -65,7 +65,7 @@ def _with_retry(fn):
 requests.post = _with_retry(requests.post)
 requests.get = _with_retry(requests.get)
 
-VERSION = "2026-11-06 lead to lease v13 (posted to website/internet, good tags)"
+VERSION = "2026-11-10 lead to lease v14 (leads and showings by unit)"
 HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE / "leadtolease_template.html"
 AGENTS_CSV = HERE / "leasing_agents.csv"      # optional: name,leasing_id rows the report misses
@@ -333,7 +333,8 @@ def build(c, today):
     log.info("  %s active properties", len(props.props))
 
     counts = {pid: {"leads": [0] * len(weeks), "showings": [0] * len(weeks), "leases": [0] * len(weeks), "apps": [0] * len(weeks),
-                    "vacant": 0, "unrented": 0, "sources": {}, "vacant_units": []} for pid in props.props}
+                    "vacant": 0, "unrented": 0, "sources": {}, "vacant_units": [],
+                    "unit_leads": {}, "unit_shows": {}, "no_unit": [0] * len(weeks)} for pid in props.props}
     unmatched = {"leads": 0, "showings": 0, "apps": 0, "leases": 0, "vacant": 0}
     outside = {"leads": 0, "showings": 0, "apps": 0, "leases": 0}
 
@@ -342,7 +343,7 @@ def build(c, today):
     # The API only sends prequalified, active and waitlisted guest cards unless asked for all
     # statuses; the AppFolio report (and the old workbook) counts every status.
     lead_filters = {"guest_card_statuses": ["all"], "filter_date_range_by": "inquiry",
-                    "columns": ["property", "property_id", "received", "status", "source"]}
+                    "columns": ["property", "property_id", "received", "status", "source", "unit"]}
     for r in by_week(c, "guest_card_inquiries", "received_on", first, last, lead_filters):
         i = week_index(weeks, to_date(pick(r, FIELDS["received"])))
         if i is None:
@@ -353,6 +354,12 @@ def build(c, today):
             unmatched["leads"] += 1
             continue
         counts[pid]["leads"][i] += 1
+        # Per unit: a guest card naming several units counts for each; none counts as "no unit"
+        named = [u.strip() for u in norm(pick(r, ["unit", "units"])).split(",") if u.strip()]
+        for u in named:
+            counts[pid]["unit_leads"].setdefault(u, [0] * len(weeks))[i] += 1
+        if not named:
+            counts[pid]["no_unit"][i] += 1
         # Every lead gets a source (blank ones as "No source"), so sources add up to the leads
         src = norm(pick(r, FIELDS["source"]))[:40] or "No source"
         counts[pid]["sources"].setdefault(src, [0] * len(weeks))[i] += 1
@@ -377,6 +384,9 @@ def build(c, today):
             unmatched["showings"] += 1
             continue
         counts[pid]["showings"][i] += 1
+        su = norm(pick(r, FIELDS["show_unit"]))
+        if su:
+            counts[pid]["unit_shows"].setdefault(su, [0] * len(weeks))[i] += 1
     log.info("  showing statuses: %s", statuses)
 
     # Applications, by date received
@@ -459,9 +469,14 @@ def build(c, today):
     out_props = []
     for pid, p in props.props.items():
         k = counts[pid]
+        vac_names = {v["u"] for v in k["vacant_units"]}
         out_props.append({"id": pid, "name": p["name"], "vacant": k["vacant"], "unrented": k["unrented"],
                           "leads": k["leads"], "showings": k["showings"], "apps": k["apps"], "leases": k["leases"],
                           "sources": k["sources"], "vacant_units": sorted(k["vacant_units"], key=lambda v: v["u"]),
+                          # leads and completed showings by week for the units on the vacancy list
+                          "unit_leads": {u: a for u, a in k["unit_leads"].items() if u in vac_names},
+                          "unit_shows": {u: a for u, a in k["unit_shows"].items() if u in vac_names},
+                          "no_unit": k["no_unit"],
                           "rent": rents.get(pid, {}).get("avg", [None] * len(weeks)),
                           "units": rents.get(pid, {}).get("units", [])})
     out_props.sort(key=lambda p: p["name"].lower())
