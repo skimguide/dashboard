@@ -65,7 +65,7 @@ def _with_retry(fn):
 requests.post = _with_retry(requests.post)
 requests.get = _with_retry(requests.get)
 
-VERSION = "2026-11-10 lead to lease v14 (leads and showings by unit)"
+VERSION = "2026-11-30 lead to lease v15 (rent history in property batches)"
 HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE / "leadtolease_template.html"
 AGENTS_CSV = HERE / "leasing_agents.csv"      # optional: name,leasing_id rows the report misses
@@ -108,6 +108,7 @@ FIELDS = {
     "approved":    ["advertised_rents_approved_at", "approved_at"],
     "expired":     ["advertised_rents_expired_at", "expired_at"],
 }
+RENT_BATCH = 10                # properties per Historical Advertised Rent request
 RENT_REPORTS = ["historical_advertised_rent", "historical_advertised_rents", "advertised_rent_history"]
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -239,6 +240,14 @@ def to_date(v):
         y = int(m[3])
         return date(y + 2000 if y < 100 else y, int(m[1]), int(m[2]))
     return None
+
+
+def money_or_none(v):
+    try:
+        x = float(str(v).replace(",", "").replace("$", ""))
+        return x if x > 0 else None
+    except ValueError:
+        return None
 
 
 def yes_no(v):
@@ -456,7 +465,8 @@ def build(c, today):
                                             "status": norm(pick(r, FIELDS["unit_status"])),
                                             "out": d("move_out"), "in": d("move_in"), "ready": d("ready_on"),
                                             "days": days_vacant(pick(r, FIELDS["days_vacant"])),
-                                            "web": yes_no(pick(r, FIELDS["posted_web"])), "net": yes_no(pick(r, FIELDS["posted_net"]))})
+                                            "web": yes_no(pick(r, FIELDS["posted_web"])), "net": yes_no(pick(r, FIELDS["posted_net"])),
+                                            "rent": money_or_none(pick(r, ["advertised_rent"]))})
         if "unrented" in norm(pick(r, FIELDS["unit_status"])).lower():
             counts[pid]["unrented"] += 1
 
@@ -500,15 +510,55 @@ def build(c, today):
 def rent_history(c, props, weeks):
     """Per property: the average advertised rent at the end of each week (every unit with an
     advertised rent then), and each unit's rent changes during the history."""
-    rows = None
-    for name in RENT_REPORTS:
-        rows = fetch(c, name, {"unit_visibility": "active"}, soft=True)
-        if rows is not None:
-            log.info("Historical Advertised Rent (%s): %s rows", name, len(rows))
+    # AppFolio stops this report at 5,000 rows and won't page past that, so it is pulled a
+    # few properties at a time; a batch that still comes back incomplete is split until
+    # every piece is complete.
+    name = None
+    for n in RENT_REPORTS:
+        if fetch(c, n, {"unit_visibility": "active", "properties": {"properties_ids": [next(iter(props.props))]}},
+                 soft=True) is not None:
+            name = n
             break
-    if rows is None:
+    if not name:
+        # The property filter wasn't accepted: fall back to one request (capped at 5,000 rows)
+        for n in RENT_REPORTS:
+            rows = fetch(c, n, {"unit_visibility": "active"}, soft=True)
+            if rows is not None:
+                log.info("Historical Advertised Rent (%s): property filter not accepted; %s rows in one request", n, len(rows))
+                return rent_by_unit(rows, props, weeks)
         log.info("Historical Advertised Rent: no report name worked (%s); rent left blank", RENT_REPORTS)
         return {}
+
+    def batch(ids):
+        r = post(c, name, {"unit_visibility": "active", "properties": {"properties_ids": ids}})
+        check(r)
+        got, complete = read_all(c, r)
+        if not complete and len(ids) > 1:
+            half = len(ids) // 2
+            return batch(ids[:half]) + batch(ids[half:])
+        if not complete:
+            log.info("  note: property %s has more rent history than AppFolio will send; kept %s rows", ids[0], len(got))
+        return got
+
+    ids = sorted(props.props, key=lambda x: int(x) if x.isdigit() else 0)
+    rows, seen, ignored = [], set(), False
+    for k in range(0, len(ids), RENT_BATCH):
+        part = ids[k:k + RENT_BATCH]
+        got = batch(part)
+        if any(str(pick(r, FIELDS["property_id"])) not in part for r in got if pick(r, FIELDS["property_id"])):
+            ignored = True
+        for r in got:   # drop repeats, in case AppFolio ever ignores the property filter
+            key = (str(pick(r, FIELDS["unit_id"])), str(pick(r, FIELDS["approved"])), str(pick(r, FIELDS["rent"])))
+            if key not in seen:
+                seen.add(key)
+                rows.append(r)
+    log.info("Historical Advertised Rent (%s): %s rows in batches of %s properties%s", name, len(rows), RENT_BATCH,
+             "; WARNING: AppFolio ignored the property filter" if ignored else "")
+    return rent_by_unit(rows, props, weeks)
+
+
+def rent_by_unit(rows, props, weeks):
+    """Weekly average advertised rent per property, and each unit's rent changes."""
     first = weeks[0][0]
     by_unit = {}
     for r in rows:

@@ -432,7 +432,8 @@ function unitRents(p, idx){
     const u = byUnit.get(n) || {u: n, start: null, changes: []};
     const changes = u.changes.filter(([d]) => d >= from && d <= to);
     const per = arr => arr ? sum(idx.map(i => arr[i] || 0)) : 0;
-    return {u, changes, start: unitRentAt(u, dayBefore(from)), end: unitRentAt(u, to), v: vac.get(n),
+    // Rent history first; for a vacant unit with no history, its current advertised rent
+    return {u, changes, start: unitRentAt(u, dayBefore(from)), end: unitRentAt(u, to) ?? (vac.get(n) || {}).rent ?? null, v: vac.get(n),
             leads: per((p.unit_leads || {})[n]), shows: per((p.unit_shows || {})[n])};
   }).filter(x => x.v);   // only units vacant or on notice; occupied units are left out
   if (!rows.length) return `<div><h3>Advertised rent by unit</h3><p class="sub" style="font-size:14px">No units vacant or on notice.</p></div>`;
