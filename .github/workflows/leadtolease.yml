@@ -2,10 +2,15 @@ name: Refresh lead to lease
 
 on:
   schedule:
-    # Once a morning at 13:05 UTC (6:05 AM Pacific in summer, 5:05 AM in winter). The data
-    # runs through yesterday, so one run a day is all it needs. The page goes live with the
-    # main workflow's 13:17 publish.
-    - cron: "5 13 * * *"
+    # GitHub runs scheduled workflows on a best-effort basis: they can start hours late or be
+    # skipped when GitHub is busy. So this is scheduled several times each morning (Pacific),
+    # off the busy top of the hour, and the first run each day does the work; the rest see
+    # today's page is already built and stop right away.
+    - cron: "23 13 * * *"   # 6:23 AM PDT / 5:23 AM PST
+    - cron: "41 14 * * *"
+    - cron: "53 15 * * *"
+    - cron: "37 17 * * *"
+    - cron: "19 19 * * *"
   workflow_dispatch:
     inputs:
       inspect:
@@ -15,7 +20,7 @@ on:
 
 permissions:
   contents: write     # to save the built page to the pages-leadtolease branch
-  actions: write      # to start the main dashboard workflow after a manual run
+  actions: write      # to start the main dashboard workflow so the page goes live right away
 
 concurrency:
   group: leadtolease
@@ -30,25 +35,45 @@ jobs:
       APPFOLIO_SUBDOMAIN: guidemanagement
       APPFOLIO_LEASE_FILTERS: ${{ vars.APPFOLIO_LEASE_FILTERS }}
     steps:
+      # Scheduled runs only: stop if today's page (Pacific date) is already on the branch.
+      # Manual runs always rebuild.
+      - name: Already built today?
+        id: today
+        if: ${{ github.event_name == 'schedule' }}
+        run: |
+          last=$(git ls-remote "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" refs/heads/pages-leadtolease | cut -f1)
+          built=""
+          if [ -n "$last" ]; then
+            built=$(curl -s -H "Authorization: Bearer ${{ github.token }}" \
+              "https://api.github.com/repos/${{ github.repository }}/commits/$last" \
+              | python3 -c "import sys,json,datetime,zoneinfo; d=json.load(sys.stdin)['commit']['committer']['date']; print(datetime.datetime.fromisoformat(d.replace('Z','+00:00')).astimezone(zoneinfo.ZoneInfo('America/Los_Angeles')).date())" || true)
+          fi
+          today=$(TZ=America/Los_Angeles date +%Y-%m-%d)
+          echo "Last built (Pacific): ${built:-never}; today: $today"
+          if [ "$built" = "$today" ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "Already built today; nothing to do."; fi
+
       - uses: actions/checkout@v4
+        if: ${{ steps.today.outputs.skip != 'true' }}
 
       - uses: actions/setup-python@v5
+        if: ${{ steps.today.outputs.skip != 'true' }}
         with:
           python-version: "3.12"
           cache: pip
 
       - run: pip install -r requirements.txt
+        if: ${{ steps.today.outputs.skip != 'true' }}
 
       - name: Inspect AppFolio reports
         if: ${{ inputs.inspect }}
         run: python leadtolease_dashboard.py --inspect
 
       - name: Build page
-        if: ${{ !inputs.inspect }}
+        if: ${{ !inputs.inspect && steps.today.outputs.skip != 'true' }}
         run: python leadtolease_dashboard.py --out out
 
       - name: Save page to the pages-leadtolease branch
-        if: ${{ !inputs.inspect }}
+        if: ${{ !inputs.inspect && steps.today.outputs.skip != 'true' }}
         run: |
           cd out/leadtolease
           git init -q -b pages-leadtolease
@@ -58,8 +83,10 @@ jobs:
           git commit -q -m "lead to lease $(date -u +%Y-%m-%dT%H:%MZ)"
           git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:pages-leadtolease
 
-      - name: Publish now (manual runs only)
-        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.inspect }}
+      # Start the main workflow so the page goes live now, instead of waiting for its next
+      # scheduled run (which GitHub can also delay).
+      - name: Publish now
+        if: ${{ !inputs.inspect && steps.today.outputs.skip != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run refresh-dashboard.yml --repo ${{ github.repository }}
